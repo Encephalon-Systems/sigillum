@@ -69,6 +69,7 @@ package body Sigillum.AES_GCM with SPARK_Mode is
 
       Lengths : Byte_Array (0 .. 15) := [others => 0];
    begin
+      Tag := [others => 0];
       AES.Encrypt (Schedule, Zero_Block, H_Bytes);
       H := To_Element (H_Bytes);
       X := (0, 0);

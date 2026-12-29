@@ -56,13 +56,15 @@ package body Sigillum.ECDSA with SPARK_Mode is
       X, Y, Z : Number := Zero;
    end record;
 
+   Infinity : constant Point := (X => Zero, Y => Zero, Z => Zero);
+
    function Is_Infinity (P : Point) return Boolean is (Is_Zero (P.Z));
 
    --  2 P (dbl-2001-b, for a = -3).
    function Double (F : Modulus; P : Point) return Point is
    begin
       if Is_Infinity (P) or else Is_Zero (P.Y) then
-         return (others => Zero);
+         return Infinity;
       end if;
       declare
          Delta_Z : constant Number := Form_Multiply (F, P.Z, P.Z);
@@ -103,7 +105,10 @@ package body Sigillum.ECDSA with SPARK_Mode is
          R    : constant Number := Add (F, Subtract (F, S2, S1), Subtract (F, S2, S1));
       begin
          if Is_Zero (H) then
-            return (if Is_Zero (R) then Double (F, P) else (others => Zero));
+            if Is_Zero (R) then
+               return Double (F, P);
+            end if;
+            return Infinity;
          end if;
          declare
             H2   : constant Number := Add (F, H, H);

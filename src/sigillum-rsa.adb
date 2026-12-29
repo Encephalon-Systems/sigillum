@@ -43,6 +43,7 @@ package body Sigillum.RSA with SPARK_Mode is
    begin
       Mask := [others => 0];
       while Done < Mask'Length loop
+         pragma Loop_Variant (Increases => Done);
          declare
             Block : constant Byte_Array :=
               SHA2.Hash (Hash, Seed & [Byte (Shift_Right (C, 24)), Byte (Shift_Right (C, 16) and 16#FF#),
@@ -97,6 +98,7 @@ package body Sigillum.RSA with SPARK_Mode is
    begin
       --  Leading zero bytes (DER writes one before a top bit) are not the number's.
       while First_Used <= Modulus'Last and then Modulus (First_Used) = 0 loop
+         pragma Loop_Variant (Increases => First_Used);
          First_Used := First_Used + 1;
       end loop;
       if Modulus'Last - First_Used + 1 > Max_Bytes or else Exponent'Length > 4 or else Exponent'Length = 0 then

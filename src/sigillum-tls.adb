@@ -87,19 +87,21 @@ package body Sigillum.TLS with SPARK_Mode is
    end Transcript_Hash;
 
    --  Derive-Secret (Secret, Label, the transcript so far).
-   procedure Derive (S : Session; Secret : Byte_Array; Label : String; Output : out Byte_Array) is
+   function Derive (S : Session; Secret : Byte_Array; Label : String) return Byte_Array is
+      Output : Byte_Array (0 .. Hash_Length (S) - 1);
    begin
       Expand_Label (S.Hash, Secret, Label, Transcript_Hash (S), Output);
+      return Output;
    end Derive;
 
    --  Keys for one direction from its traffic secret.
-   procedure Set_Keys (S : Session; D : in out Direction; Cipher : Cipher_Kind; Secret : Byte_Array) is
+   procedure Set_Keys (Hash : Algorithm; D : in out Direction; Cipher : Cipher_Kind; Secret : Byte_Array) is
       Key_Length : constant Positive := (if Cipher = AES_128 then 16 else 32);
    begin
       D.Cipher := Cipher;
       D.Key := [others => 0];
-      Expand_Label (S.Hash, Secret, "key", [1 .. 0 => 0], D.Key (0 .. Key_Length - 1));
-      Expand_Label (S.Hash, Secret, "iv", [1 .. 0 => 0], D.IV);
+      Expand_Label (Hash, Secret, "key", [1 .. 0 => 0], D.Key (0 .. Key_Length - 1));
+      Expand_Label (Hash, Secret, "iv", [1 .. 0 => 0], D.IV);
       D.Sequence := 0;
       D.Secret := [others => 0];
       D.Secret (0 .. Secret'Length - 1) := Secret;
@@ -322,9 +324,9 @@ package body Sigillum.TLS with SPARK_Mode is
       begin
          Expand_Label (S.Hash, Early, "derived", Empty, Derived);
          S.Handshake_Secret (0 .. L - 1) := HKDF.Extract (S.Hash, Derived, Shared);
-         Derive (S, S.Handshake_Secret (0 .. L - 1), "c hs traffic", S.Client_HS (0 .. L - 1));
-         Derive (S, S.Handshake_Secret (0 .. L - 1), "s hs traffic", S.Server_HS (0 .. L - 1));
-         Set_Keys (S, S.Reading, Cipher_Of (S), S.Server_HS (0 .. L - 1));
+         S.Client_HS (0 .. L - 1) := Derive (S, S.Handshake_Secret (0 .. L - 1), "c hs traffic");
+         S.Server_HS (0 .. L - 1) := Derive (S, S.Handshake_Secret (0 .. L - 1), "s hs traffic");
+         Set_Keys (S.Hash, S.Reading, Cipher_Of (S), S.Server_HS (0 .. L - 1));
          Wipe (Derived);
       end;
       Wipe (Shared);
@@ -418,7 +420,7 @@ package body Sigillum.TLS with SPARK_Mode is
       Scheme    : Natural;
       Size      : Natural;
       Good      : Boolean := False;
-      Key       : Byte_Array renames S.Certificates (S.Leaf.Key_Main.First .. S.Leaf.Key_Main.Last);
+      Key       : constant Byte_Array := S.Certificates (S.Leaf.Key_Main.First .. S.Leaf.Key_Main.Last);
    begin
       if M'Length < 8 then
          Fail (S, Malformed);
@@ -432,7 +434,7 @@ package body Sigillum.TLS with SPARK_Mode is
       end if;
       declare
          Signature : Byte_Array renames M (M'First + 8 .. M'Last);
-         Exponent  : Byte_Array renames
+         Exponent  : constant Byte_Array :=
            S.Certificates (S.Leaf.Key_Exponent.First .. S.Leaf.Key_Exponent.Last);
       begin
          case Scheme is
@@ -483,22 +485,22 @@ package body Sigillum.TLS with SPARK_Mode is
       begin
          Expand_Label (S.Hash, S.Handshake_Secret (0 .. L - 1), "derived", Empty, Derived);
          S.Master_Secret (0 .. L - 1) := HKDF.Extract (S.Hash, Derived, Zeros);
-         Derive (S, S.Master_Secret (0 .. L - 1), "c ap traffic", Client_AP);
-         Derive (S, S.Master_Secret (0 .. L - 1), "s ap traffic", Server_AP);
+         Client_AP := Derive (S, S.Master_Secret (0 .. L - 1), "c ap traffic");
+         Server_AP := Derive (S, S.Master_Secret (0 .. L - 1), "s ap traffic");
 
          --  Ours: a change_cipher_spec for middleboxes (D.4), our empty
          --  certificate if one was asked for, and Finished, under the
          --  handshake keys.
          Put_Record (S, Change_Cipher, [0 => 1]);
-         Set_Keys (S, S.Writing, Cipher_Of (S), S.Client_HS (0 .. L - 1));
+         Set_Keys (S.Hash, S.Writing, Cipher_Of (S), S.Client_HS (0 .. L - 1));
          if S.Asked_Certificate then
             Put_Message (S, Certificate_Type, [0, 0, 0, 0]);
          end if;
          Expand_Label (S.Hash, S.Client_HS (0 .. L - 1), "finished", [1 .. 0 => 0], Key);
          Put_Message (S, Finished_Type, HMAC.MAC (S.Hash, Key, Transcript_Hash (S)));
 
-         Set_Keys (S, S.Writing, Cipher_Of (S), Client_AP);
-         Set_Keys (S, S.Reading, Cipher_Of (S), Server_AP);
+         Set_Keys (S.Hash, S.Writing, Cipher_Of (S), Client_AP);
+         Set_Keys (S.Hash, S.Reading, Cipher_Of (S), Server_AP);
          Wipe (Client_AP);
          Wipe (Server_AP);
          Wipe (Derived);
@@ -514,12 +516,12 @@ package body Sigillum.TLS with SPARK_Mode is
    end Server_Finished;
 
    --  A traffic secret's next generation (7.2).
-   procedure Next_Generation (S : Session; D : in out Direction) is
-      L      : constant Positive := Hash_Length (S);
+   procedure Next_Generation (Hash : Algorithm; D : in out Direction) is
+      L      : constant Positive := Digest_Length (Hash);
       Secret : Byte_Array (0 .. L - 1);
    begin
-      Expand_Label (S.Hash, D.Secret (0 .. L - 1), "traffic upd", [1 .. 0 => 0], Secret);
-      Set_Keys (S, D, D.Cipher, Secret);
+      Expand_Label (Hash, D.Secret (0 .. L - 1), "traffic upd", [1 .. 0 => 0], Secret);
+      Set_Keys (Hash, D, D.Cipher, Secret);
       Wipe (Secret);
    end Next_Generation;
 
@@ -565,10 +567,10 @@ package body Sigillum.TLS with SPARK_Mode is
             if Kind = Session_Ticket then
                null;   --  no resumption: tickets are not kept
             elsif Kind = Key_Update and then Message'Length = 5 and then Message (Message'Last) <= 1 then
-               Next_Generation (S, S.Reading);
+               Next_Generation (S.Hash, S.Reading);
                if Message (Message'Last) = 1 then
                   Put_Record (S, Handshake, [Key_Update, 0, 0, 1, 0]);
-                  Next_Generation (S, S.Writing);
+                  Next_Generation (S.Hash, S.Writing);
                end if;
             else
                Fail (S, Malformed);
@@ -598,7 +600,11 @@ package body Sigillum.TLS with SPARK_Mode is
             declare
                Step : constant Natural := S.Step;
             begin
-               Handle_Message (S, Trust, S.Messages (Start .. Start + 3 + Size));
+               declare
+                  Message : constant Byte_Array := S.Messages (Start .. Start + 3 + Size);
+               begin
+                  Handle_Message (S, Trust, Message);
+               end;
                Start := Start + 4 + Size;
                --  A change of keys must fall at the end of a record (5.1).
                if (S.Step /= Step and then S.Step in 1 | 5 and then Step in 0 | 4)
@@ -625,7 +631,11 @@ package body Sigillum.TLS with SPARK_Mode is
       end if;
       if S.Reading.Cipher = None then
          if Kind = Handshake then
-            Handshake_Bytes (S, Trust, Fragment);
+            declare
+               Copy : constant Byte_Array := Fragment;
+            begin
+               Handshake_Bytes (S, Trust, Copy);
+            end;
          elsif Kind = Alert_Type and then Size = 2 then
             S.Alert_Got := Fragment (6);
             Fail (S, Alert);

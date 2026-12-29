@@ -88,7 +88,8 @@ package body Sigillum.X25519 with SPARK_Mode is
    procedure Pack (N : Field; Output : out Byte_Array)
    with Pre => Output'Length = 32
    is
-      T, M : Field;
+      T    : Field;
+      M    : Field := Zero;
       B    : Integer_64;
    begin
       T := N;

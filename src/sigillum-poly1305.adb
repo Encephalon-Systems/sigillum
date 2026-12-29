@@ -83,12 +83,13 @@ package body Sigillum.Poly1305 with SPARK_Mode is
 
    procedure Finish (M : in out Context; Tag : out Byte_Array) is
       H     : Limbs renames M.H;
-      G     : Limbs;
+      G     : Limbs := [others => 0];
       C     : Unsigned_32;
       Mask  : Unsigned_32;
       F     : Unsigned_64;
-      Words : array (0 .. 3) of Unsigned_32;
+      Words : array (0 .. 3) of Unsigned_32 := [others => 0];
    begin
+      Tag := [others => 0];
       if M.Filled > 0 then
          M.Buffer (M.Filled) := 1;
          M.Buffer (M.Filled + 1 .. 15) := [others => 0];

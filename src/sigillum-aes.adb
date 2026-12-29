@@ -72,7 +72,7 @@ package body Sigillum.AES with SPARK_Mode is
    end Expand;
 
    procedure Encrypt (Schedule : Key_Schedule; Input : Byte_Array; Output : out Byte_Array) is
-      S, T : Byte_Array (0 .. 15);
+      S, T : Byte_Array (0 .. 15) := [others => 0];
    begin
       for I in 0 .. 15 loop
          S (I) := Input (Input'First + I) xor Schedule.Keys (0) (I);

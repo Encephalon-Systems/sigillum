@@ -423,6 +423,7 @@ package body Sigillum.X509 with SPARK_Mode is
          return False;   --  lower-case ASCII names only (an IDN comes as its xn-- form)
       end if;
       while Pos <= C.Names.Last loop
+         pragma Loop_Variant (Increases => Pos);
          Read (Data, Pos, C.Names.Last, Item, Ok);
          exit when not Ok;
          if Item.Tag = DER.Context_Primitive (2) and then Name_Fits (Data, Inside (Item), Host) then
@@ -477,7 +478,9 @@ package body Sigillum.X509 with SPARK_Mode is
 
       --  Whether Child (in the chain) reaches a root, through intermediates
       --  not yet Used; Below intermediates lie under Child already.
-      function Reaches (Child : Certificate; Below : Natural; Used : Used_Set; Depth : Natural) return Boolean is
+      function Reaches (Child : Certificate; Below : Natural; Used : Used_Set; Depth : Natural) return Boolean
+      with Subprogram_Variant => (Decreases => Depth)
+      is
       begin
          for R of Roots loop
             if Same_Bytes (Chain_Data, Child.Issuer, Root_Data, R.Subject)

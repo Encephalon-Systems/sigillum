@@ -3,7 +3,7 @@ package body Sigillum.HMAC with SPARK_Mode is
    procedure Start (M : out Context; Kind : Algorithm; Key : Byte_Array) is
       Size : constant Block_Size := Block_Length (Kind);
       K    : Byte_Array (0 .. Max_Block - 1) := [others => 0];   --  the key, padded or hashed
-      Pad  : Byte_Array (0 .. Max_Block - 1);
+      Pad  : Byte_Array (0 .. Max_Block - 1) := [others => 0];
    begin
       if Key'Length > Size then
          K (0 .. Digest_Length (Kind) - 1) := Hash (Kind, Key);
@@ -29,7 +29,8 @@ package body Sigillum.HMAC with SPARK_Mode is
    end Add;
 
    procedure Finish (M : in out Context; Tag : out Byte_Array) is
-      Inner_Tag : Byte_Array (0 .. Digest_Length (Algorithm_Of (M)) - 1);
+      Size      : constant Digest_Size := Digest_Length (Algorithm_Of (M));
+      Inner_Tag : Byte_Array (0 .. Size - 1);
    begin
       Finish (M.Inner, Inner_Tag);
       Add (M.Outer, Inner_Tag);

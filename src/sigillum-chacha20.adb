@@ -28,7 +28,7 @@ package body Sigillum.ChaCha20 with SPARK_Mode is
    end Quarter;
 
    procedure Block (Key, Nonce : Byte_Array; Counter : Unsigned_32; Output : out Byte_Array) is
-      Start : State;
+      Start : State := [others => 0];
       X     : State;
    begin
       Start (0 .. 3) := [16#6170_7865#, 16#3320_646E#, 16#7962_2D32#, 16#6B20_6574#];   --  "expand 32-byte k"
