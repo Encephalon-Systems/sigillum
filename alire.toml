@@ -1,0 +1,15 @@
+name = "sigillum"
+description = "TLS 1.3 in SPARK, its cryptography included"
+version = "0.1.0"
+authors = ["VulpesPhantasma"]
+maintainers-logins = ["VulpesPhantasma"]
+licenses = "MIT"
+website = "https://github.com/Encephalon-Systems/sigillum"
+tags = ["tls", "cryptography", "sha2", "hkdf", "spark"]
+project-files = ["sigillum.gpr"]
+executables = ["test_sigillum"]
+
+[configuration]
+generate_ada = false
+generate_gpr = false
+generate_c = false

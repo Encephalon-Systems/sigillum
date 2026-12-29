@@ -1,0 +1,11 @@
+with "../sigillum.gpr";
+
+project Sigillum_Tests is
+   for Source_Dirs use (".");
+   for Object_Dir use "../obj/tests-contracts-" & Sigillum.Contracts;
+   for Create_Missing_Dirs use "True";
+   for Exec_Dir use "../bin/tests-contracts-" & Sigillum.Contracts;
+   for Main use ("test_sigillum.adb");
+
+   package Compiler renames Sigillum.Compiler;
+end Sigillum_Tests;
