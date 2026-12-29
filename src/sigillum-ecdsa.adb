@@ -174,25 +174,31 @@ package body Sigillum.ECDSA with SPARK_Mode is
       C       : constant Parameters := Curves (On);
       F, N    : Modulus;
       Ok      : Boolean;
-      R, S    : Number;
+      R, S    : Number := [others => 0];   --  for the prover: set by Read_Signature when Ok
       At_Byte : Natural := 0;
+
+      --  The signature, a SEQUENCE (short length: at most 2 * 51 bytes) of r
+      --  and s, each from 1 to n - 1.
+      procedure Read_Signature is
+      begin
+         Ok := Signature'Length in 8 .. 127 and then Signature (Signature'First) = 16#30#
+           and then Natural (Signature (Signature'First + 1)) = Signature'Length - 2;
+         if not Ok then
+            return;
+         end if;
+         At_Byte := Signature'First + 2;   --  after the SEQUENCE's tag and length
+         Integer_At (Signature, At_Byte, C.Size, R, Ok);
+         if not Ok then
+            return;
+         end if;
+         Integer_At (Signature, At_Byte, C.Size, S, Ok);
+         Ok := Ok and then At_Byte = Signature'Last + 1
+           and then not Is_Zero (R) and then not Is_Zero (S) and then R < C.Order and then S < C.Order;
+      end Read_Signature;
+
    begin
-      --  The signature: SEQUENCE (short length: at most 2 * 51 bytes) of r and s.
-      if Signature'Length < 8 or else Signature'Length > 127 or else Signature (Signature'First) /= 16#30#
-        or else Natural (Signature (Signature'First + 1)) /= Signature'Length - 2
-      then
-         return False;
-      end if;
-      At_Byte := Signature'First + 2;   --  after the SEQUENCE's tag and length
-      Integer_At (Signature, At_Byte, C.Size, R, Ok);
+      Read_Signature;
       if not Ok then
-         return False;
-      end if;
-      Integer_At (Signature, At_Byte, C.Size, S, Ok);
-      if not Ok or else At_Byte /= Signature'Last + 1 then
-         return False;
-      end if;
-      if Is_Zero (R) or else Is_Zero (S) or else not (R < C.Order) or else not (S < C.Order) then
          return False;
       end if;
 
