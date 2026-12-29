@@ -16,8 +16,8 @@ package Sigillum.X509 with SPARK_Mode is
 
    --  Bytes First .. Last of the buffer; empty when Last < First.
    type Span is record
-      First : Natural := 1;
-      Last  : Natural := 0;
+      First : Byte_Index := 1;
+      Last  : Integer range -1 .. Max_Index := 0;   --  First - 1 when empty
    end record;
 
    --  A moment as YYYYMMDDHHMMSS in UTC: 2026-12-28 18:00:00 is 20261228180000.

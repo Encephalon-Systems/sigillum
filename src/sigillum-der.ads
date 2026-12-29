@@ -26,7 +26,8 @@ package Sigillum.DER with SPARK_Mode is
    --  element starts. An empty content has Last = First - 1.
    type Element is record
       Tag         : Byte := 0;
-      First, Last : Integer := 0;
+      First       : Byte_Index := 0;
+      Last        : Integer range -1 .. Max_Index := 0;   --  First - 1 when empty
       Next        : Natural := 0;
    end record;
 

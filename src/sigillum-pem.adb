@@ -15,7 +15,9 @@ package body Sigillum.PEM with SPARK_Mode is
          when others => -1);
 
    --  Base64 in Text, white space ignored, into Output (1 .. Length).
-   procedure Decode (Text : String; Output : out Byte_Array; Length : out Natural; Ok : out Boolean) is
+   procedure Decode (Text : String; Output : out Byte_Array; Length : out Natural; Ok : out Boolean)
+   with Pre => Output'First = 1
+   is
       Bits  : Natural := 0;   --  bits waiting
       Count : Natural := 0;   --  how many
       Pads  : Natural := 0;
@@ -24,9 +26,15 @@ package body Sigillum.PEM with SPARK_Mode is
       Length := 0;
       Ok := True;
       for C of Text loop
+         pragma Loop_Invariant (Count < 8 and then Bits < 2**Count and then Pads <= 2
+                                and then Length <= Output'Length);
          if C in ' ' | ASCII.HT | ASCII.CR | ASCII.LF then
             null;
          elsif C = '=' then
+            if Pads = 2 then
+               Ok := False;   --  more padding than Base64 has
+               return;
+            end if;
             Pads := Pads + 1;
          elsif Value (C) < 0 or else Pads > 0 then
             Ok := False;   --  a stray character, or data after the padding
@@ -41,7 +49,7 @@ package body Sigillum.PEM with SPARK_Mode is
                end if;
                Length := Length + 1;
                Count := Count - 8;
-               Output (Length) := Byte (Bits / 2**Count);
+               Output (Length) := Byte ((Bits / 2**Count) mod 256);   --  below 256 already: for the prover
                Bits := Bits mod 2**Count;
             end if;
          end if;
@@ -59,6 +67,7 @@ package body Sigillum.PEM with SPARK_Mode is
       Length := 0;
       Found := False;
       loop
+         pragma Loop_Invariant (From >= Text'First);
          exit when From > Text'Last;
          Start := Ada.Strings.Fixed.Index (Text (From .. Text'Last), Begin_Line);
          exit when Start = 0;
@@ -71,7 +80,9 @@ package body Sigillum.PEM with SPARK_Mode is
             return;
          end if;
       end loop;
-      From := Text'Last + 1;
+      if From <= Text'Last then
+         From := Text'Last + 1;
+      end if;
    end Next_Certificate;
 
 end Sigillum.PEM;

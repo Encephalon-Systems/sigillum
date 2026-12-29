@@ -12,7 +12,12 @@ with Interfaces;
 package Sigillum with SPARK_Mode, Pure is
 
    type Byte is new Interfaces.Unsigned_8;
-   type Byte_Array is array (Natural range <>) of Byte;
+   --  Arrays of bytes are indexed from 0 up to 1 GiB, far beyond any TLS
+   --  record, certificate or key; the bound lets the prover see that a
+   --  length, or a first index plus a length, never overflows.
+   Max_Index : constant := 2**30 - 1;
+   subtype Byte_Index is Natural range 0 .. Max_Index;
+   type Byte_Array is array (Byte_Index range <>) of Byte;
 
    --  Whether A and B hold the same bytes, in a time that depends only on
    --  their length: for comparing a secret (a tag, a key's check), where

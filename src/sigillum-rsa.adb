@@ -36,7 +36,9 @@ package body Sigillum.RSA with SPARK_Mode is
    end PKCS1_Fits;
 
    --  MGF1 (RFC 8017, B.2.1) over Seed, into Mask.
-   procedure MGF1 (Hash : Algorithm; Seed : Byte_Array; Mask : out Byte_Array) is
+   procedure MGF1 (Hash : Algorithm; Seed : Byte_Array; Mask : out Byte_Array)
+   with Pre => Seed'Length <= 64 and then Seed'Last < Max_Index - 4 and then Mask'Length <= 1024
+   is
       Size : constant Positive := Digest_Length (Hash);
       Done : Natural := 0;
       C    : Unsigned_32 := 0;
@@ -58,13 +60,15 @@ package body Sigillum.RSA with SPARK_Mode is
    end MGF1;
 
    --  EMSA-PSS-VERIFY (RFC 8017, 9.1.2), the salt as long as the hash.
-   function PSS_Fits (EM : Byte_Array; Em_Bits : Positive; Hash : Algorithm; Digest : Byte_Array) return Boolean is
+   function PSS_Fits (EM : Byte_Array; Em_Bits : Positive; Hash : Algorithm; Digest : Byte_Array) return Boolean
+   with Pre => EM'Length <= 1024 and then Digest'Length <= 64
+   is
       H_Length  : constant Positive := Digest_Length (Hash);
       S_Length  : constant Positive := H_Length;
       DB_Length : constant Integer := EM'Length - H_Length - 1;
-      Spare     : constant Natural := 8 * EM'Length - Em_Bits;   --  top bits that must be zero
+      Spare     : constant Integer := 8 * EM'Length - Em_Bits;   --  top bits that must be zero
    begin
-      if EM'Length < H_Length + S_Length + 2 or else EM (EM'Last) /= 16#BC# or else Spare > 7 then
+      if EM'Length < H_Length + S_Length + 2 or else EM (EM'Last) /= 16#BC# or else Spare not in 0 .. 7 then
          return False;
       end if;
       declare
@@ -94,10 +98,15 @@ package body Sigillum.RSA with SPARK_Mode is
      (Modulus, Exponent : Byte_Array; Kind : Scheme; Hash : SHA2.Algorithm; Message, Signature : Byte_Array)
       return Boolean
    is
-      First_Used : Natural := Modulus'First;
+      First_Used : Natural;
    begin
+      if Modulus'Length = 0 then
+         return False;
+      end if;
+      First_Used := Modulus'First;
       --  Leading zero bytes (DER writes one before a top bit) are not the number's.
       while First_Used <= Modulus'Last and then Modulus (First_Used) = 0 loop
+         pragma Loop_Invariant (First_Used >= Modulus'First);
          pragma Loop_Variant (Increases => First_Used);
          First_Used := First_Used + 1;
       end loop;

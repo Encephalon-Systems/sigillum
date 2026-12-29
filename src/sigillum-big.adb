@@ -139,11 +139,11 @@ package body Sigillum.Big with SPARK_Mode is
          T (S) := T (S + 1) + Shift_Right (C, 32);
       end loop;
       for J in 0 .. S - 1 loop
-         R (J) := Unsigned_32 (T (J));
+         R (J) := Unsigned_32 (T (J) and 16#FFFF_FFFF#);   --  below 2**32 already: the mask is for the prover
       end loop;
       --  The result is below 2 * N; T (S) is its bit above the limbs.
       if S < Max_Limbs then
-         R (S) := Unsigned_32 (T (S));
+         R (S) := Unsigned_32 (T (S) and 16#FFFF_FFFF#);   --  0 or 1: the mask is for the prover
          Sub (R, M.N, D, Borrow);
          return (if Borrow then R else D);
       else

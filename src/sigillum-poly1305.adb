@@ -61,7 +61,7 @@ package body Sigillum.Poly1305 with SPARK_Mode is
       D2 := D2 + C;  C := Shift_Right (D2, 26);  H (2) := Unsigned_32 (D2 and Mask_26);
       D3 := D3 + C;  C := Shift_Right (D3, 26);  H (3) := Unsigned_32 (D3 and Mask_26);
       D4 := D4 + C;  C := Shift_Right (D4, 26);  H (4) := Unsigned_32 (D4 and Mask_26);
-      H (0) := H (0) + Unsigned_32 (C) * 5;
+      H (0) := H (0) + Unsigned_32 (C and 16#FFFF_FFFF#) * 5;   --  C is below 2**31: the mask is for the prover
       H (1) := H (1) + Shift_Right (H (0), 26);
       H (0) := H (0) and Mask_26;
    end Block;

@@ -8,6 +8,7 @@ package Sigillum.PEM with SPARK_Mode is
    --  Output, is skipped.
    procedure Next_Certificate
      (Text : String; From : in out Positive; Output : out Byte_Array; Length : out Natural; Found : out Boolean)
-   with Pre => Output'First = 1 and then Output'Last < Natural'Last / 2 and then Text'Last < Positive'Last - 64;
+   with Pre => Output'First = 1 and then Output'Last < Natural'Last / 2 and then Text'Last < Positive'Last - 64
+               and then From >= Text'First;
 
 end Sigillum.PEM;

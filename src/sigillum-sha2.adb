@@ -70,7 +70,7 @@ package body Sigillum.SHA2 with SPARK_Mode is
 
    --  One block of SHA-256 into H: Data (From .. From + 63).
    procedure Compress_256 (H : in out State_32; Data : Byte_Array; From : Natural)
-   with Pre => From <= Data'Last and then Data'Last - From >= 63
+   with Pre => From >= Data'First and then From <= Data'Last and then Data'Last - From >= 63
    is
       W : Schedule_32 := [others => 0];
       A, B, C, D, E, F, G, HH, T1, T2 : Unsigned_32;
@@ -104,7 +104,7 @@ package body Sigillum.SHA2 with SPARK_Mode is
 
    --  One block of SHA-512 (or 384) into H: Data (From .. From + 127).
    procedure Compress_512 (H : in out State_64; Data : Byte_Array; From : Natural)
-   with Pre => From <= Data'Last and then Data'Last - From >= 127
+   with Pre => From >= Data'First and then From <= Data'Last and then Data'Last - From >= 127
    is
       W : Schedule_64 := [others => 0];
       A, B, C, D, E, F, G, HH, T1, T2 : Unsigned_64;

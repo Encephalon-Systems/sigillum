@@ -5,9 +5,26 @@ of its cryptography written here too: no OpenSSL, no C, nothing borrowed.
 It is part of Encephalon Systems, beside Libellus, Pictura and Tabula, and
 it is what Nuntius (the HTTPS client) is built on.
 
+> [!WARNING]
+> **Sigillum has not been reviewed by anyone outside this project. Do not
+> rely on it to protect anything that matters.** Its cryptography and its
+> TLS are new, written by one project, and tested, but not yet examined by
+> cryptographers. What its tests show is that it agrees with the standards'
+> examples, with Python's `cryptography` and with OpenSSL, and that it
+> refuses what it should. They cannot show that it has no subtle flaw.
+>
+> The SPARK proof shows that the proved packages cannot crash, overflow
+> or read outside a buffer; `Sigillum.TLS` itself is not proved (see
+> Proof). The proof does **not** show that the cryptography is
+> right, nor that secrets cannot leak through timing: Sigillum is written
+> to run in constant time, but that has not been measured or proved.
+> Where security matters, use a TLS library with years of review behind it
+> (OpenSSL, BoringSSL, rustls) until Sigillum has had one.
+
 It works: it connects to real servers, checks their certificates
-against the system's roots, and reads and writes through TLS 1.3. Its
-proof comes next (see below).
+against the system's roots, and reads and writes through TLS 1.3. All of
+it but the TLS state machine is proved free of run-time errors (see
+Proof).
 
 `Sigillum.TLS` does no I/O of its own: the caller moves bytes between it
 and the network, and gives it randomness and the time. It offers TLS 1.3
@@ -16,7 +33,8 @@ first). No resumption, no early data, no client certificate (an empty
 one is sent if asked).
 
 - **No heap.** The caller gives every buffer.
-- **Constant time where a secret is used.** No branch, and no table
+- **Written for constant time where a secret is used** (not yet measured
+  or proved; see the warning above). No branch, and no table
   indexed, by a secret: AES computes its S-box, GHASH and Poly1305 multiply
   with masks, X25519 swaps by arithmetic. Tags are compared with `Same`,
   which looks at every byte whatever it finds.
@@ -93,8 +111,39 @@ trial.
 
 ## Proof
 
-Written in SPARK from the start; the proof (no run-time error for any
-input the preconditions allow) is the next step, once all of it works.
+All of Sigillum is SPARK, and all of it passes SPARK's legality and flow
+analysis. Every package but `Sigillum.TLS` and `Sigillum.X25519` is also **proved**: for every
+input its preconditions allow, no run-time error (no overflow, no index
+or range out of bounds, no division by zero), every contract holds, and
+every loop ends.
+
+| Package | Proved |
+|---|---|
+| SHA-2, HMAC, HKDF | yes |
+| ChaCha20, Poly1305, ChaCha20-Poly1305 | yes |
+| AES, AES-GCM | yes, except `AES.Encrypt` (see below) |
+| X25519 | **partly**: 11 overflow checks open in the field arithmetic, and `Multiply` not analysed (see below) |
+| Big (the numbers under RSA and ECDSA), ECDSA, RSA | yes |
+| DER, PEM, X.509 | yes |
+| TLS (the handshake and record layer) | **no**: flow analysis only |
+
+`Sigillum.TLS` is the largest package and the one most in need of an
+outside audit; its proof is left until then.
+
+Two routines are not proved yet. The prover stalls preparing
+`AES.Encrypt` and `X25519.Multiply`, before it has tried a single check:
+both call the field multiplication at every round, and it inlines that
+call each time. In X25519, the addition, subtraction and packing of
+field elements leave 11 overflow checks open, because the bounds on
+each 16-bit limb are not yet written as contracts. Both are covered by
+the RFC test vectors, but neither is proved. What is proved is the
+property, not the cryptography: a proved package can still compute the
+wrong answer, which is what the tests are for.
+
+To prove a package (gnatprove from Alire; a large unit may need
+`ulimit -s unlimited`):
+
+    gnatprove -P sigillum.gpr --level=2 --timeout=40 -u sigillum-x509.adb
 
 ## Licence
 

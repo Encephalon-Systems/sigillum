@@ -175,7 +175,7 @@ package body Sigillum.ECDSA with SPARK_Mode is
       F, N    : Modulus;
       Ok      : Boolean;
       R, S    : Number;
-      At_Byte : Natural := Signature'First + 2;
+      At_Byte : Natural := 0;
    begin
       --  The signature: SEQUENCE (short length: at most 2 * 51 bytes) of r and s.
       if Signature'Length < 8 or else Signature'Length > 127 or else Signature (Signature'First) /= 16#30#
@@ -183,6 +183,7 @@ package body Sigillum.ECDSA with SPARK_Mode is
       then
          return False;
       end if;
+      At_Byte := Signature'First + 2;   --  after the SEQUENCE's tag and length
       Integer_At (Signature, At_Byte, C.Size, R, Ok);
       if not Ok then
          return False;

@@ -24,7 +24,9 @@ package body Sigillum.X509 with SPARK_Mode is
    Any_Usage        : constant Byte_Array := [16#55#, 16#1D#, 16#25#, 16#00#];
    Server_Usage     : constant Byte_Array := [16#2B#, 16#06#, 16#01#, 16#05#, 16#05#, 16#07#, 16#03#, 16#01#];
 
-   function Whole_Of (E : Element; Start : Natural) return Span is ((Start, E.Last));
+   --  Start is always an index of the data (it is where E's enclosing
+   --  element began); the bound is for the prover.
+   function Whole_Of (E : Element; Start : Natural) return Span is ((Natural'Min (Start, Max_Index), E.Last));
    function Inside (E : Element) return Span is ((E.First, E.Last));
 
    function Same_Bytes (A_Data : Byte_Array; A : Span; B_Data : Byte_Array; B : Span) return Boolean is
@@ -44,15 +46,30 @@ package body Sigillum.X509 with SPARK_Mode is
          return;
       end if;
       for I in E.First .. E.Last - 1 loop
+         pragma Loop_Invariant (Value in 0 .. 10**14 - 1);
          if Data (I) not in Character'Pos ('0') .. Character'Pos ('9') then
             Ok := False;
             return;
          end if;
-         Value := Value * 10 + Long_Long_Integer (Data (I) - Character'Pos ('0'));
+         if Value >= 10**13 then   --  never: there are at most 14 digits (for the prover)
+            Ok := False;
+            return;
+         end if;
+         declare
+            Digit : constant Long_Long_Integer := Long_Long_Integer (Data (I) - Character'Pos ('0'));
+         begin
+            pragma Assert (Digit in 0 .. 9);
+            pragma Assert (Value * 10 in 0 .. 10**14 - 10);
+            Value := Value * 10 + Digit;
+         end;
       end loop;
       if E.Tag = UTC_Time_Tag then
          --  RFC 5280, 4.1.2.5.1: YY below 50 is 20YY.
          Value := Value + (if Value / 10**10 < 50 then 20 else 19) * 10**12;
+      end if;
+      if Value > Long_Long_Integer (Time'Last) then
+         Ok := False;   --  digits that are no date, like 99999999999999
+         return;
       end if;
       T := Time (Value);
    end Time_Of;
@@ -197,7 +214,7 @@ package body Sigillum.X509 with SPARK_Mode is
    begin
       C := (others => <>);
       Expect (Data, First, Last, Sequence_Tag, Cert, Ok);
-      if not Ok or else Cert.Next /= Last + 1 then
+      if not Ok or else Cert.Next - 1 /= Last then
          Ok := False;
          return;
       end if;
@@ -434,7 +451,30 @@ package body Sigillum.X509 with SPARK_Mode is
       return False;
    end Names_Host;
 
+   function Checked
+     (Child_Data : Byte_Array; Child : Certificate; Parent_Data : Byte_Array; Parent : Certificate) return Boolean
+   with Pre => Within (Child_Data, Child.Signed) and then Within (Child_Data, Child.Signature)
+               and then Within (Parent_Data, Parent.Key_Main) and then Within (Parent_Data, Parent.Key_Exponent);
+
+   --  Whether S is empty or lies inside Data.
+   function Within (Data : Byte_Array; S : Span) return Boolean is
+     (S.Last < S.First or else (S.First >= Data'First and then S.Last <= Data'Last));
+
    function Signed_By
+     (Child_Data : Byte_Array; Child : Certificate; Parent_Data : Byte_Array; Parent : Certificate) return Boolean
+   is
+   begin
+      --  Read gives spans inside the certificate's bytes; one that is not
+      --  (a Certificate made some other way) signs nothing.
+      if not (Within (Child_Data, Child.Signed) and then Within (Child_Data, Child.Signature)
+              and then Within (Parent_Data, Parent.Key_Main) and then Within (Parent_Data, Parent.Key_Exponent))
+      then
+         return False;
+      end if;
+      return Checked (Child_Data, Child, Parent_Data, Parent);
+   end Signed_By;
+
+   function Checked
      (Child_Data : Byte_Array; Child : Certificate; Parent_Data : Byte_Array; Parent : Certificate) return Boolean
    is
       Message   : Byte_Array renames Child_Data (Child.Signed.First .. Child.Signed.Last);
@@ -459,7 +499,7 @@ package body Sigillum.X509 with SPARK_Mode is
          when Unsupported =>
             return False;
       end case;
-   end Signed_By;
+   end Checked;
 
    function Check
      (Chain_Data : Byte_Array; Chain : Certificates; Root_Data : Byte_Array; Roots : Certificates;
@@ -495,10 +535,12 @@ package body Sigillum.X509 with SPARK_Mode is
          if Depth = 0 then
             return False;
          end if;
-         for I in Chain'First + 1 .. Chain'Last loop
-            if not Used (I)
+         for I in Chain'Range loop
+            if I /= Chain'First   --  the server's own certificate does not issue itself
+              and then not Used (I)
               and then Same_Bytes (Chain_Data, Child.Issuer, Chain_Data, Chain (I).Subject)
               and then May_Issue (Chain (I), Below)
+              and then Below < Natural'Last
               and then Signed_By (Chain_Data, Child, Chain_Data, Chain (I))
             then
                declare

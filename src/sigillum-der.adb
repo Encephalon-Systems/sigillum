@@ -7,7 +7,7 @@ package body Sigillum.DER with SPARK_Mode is
    begin
       E := (others => <>);
       Ok := False;
-      if At_Byte < Data'First or else Pos > Last_Usable - 1 then
+      if At_Byte < Data'First or else Pos >= Last_Usable then
          return;   --  not even a tag and a length
       end if;
       E.Tag := Data (Pos);
@@ -37,8 +37,8 @@ package body Sigillum.DER with SPARK_Mode is
             Pos := Pos + Count + 1;
          end;
       end if;
-      if Pos > Last_Usable + 1 or else Length > Last_Usable + 1 - Pos then
-         return;   --  runs past the end
+      if Pos > Last_Usable + 1 or else Length > Last_Usable + 1 - Pos or else Pos > Max_Index then
+         return;   --  runs past the end (or, empty, starts past the last index there can be)
       end if;
       E.First := Pos;
       E.Last := Pos + Length - 1;
