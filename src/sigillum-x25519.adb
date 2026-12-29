@@ -136,7 +136,8 @@ package body Sigillum.X25519 with SPARK_Mode is
       E, F       : Field;
       Bit        : Integer_64;
    begin
-      --  Clamped (RFC 7748, 5).
+      --  The scalar clamped (RFC 7748, 5): a multiple of 8, with its top bit
+      --  cleared and the next one set.
       Z (0) := Z (0) and 248;
       Z (31) := (Z (31) and 127) or 64;
       A := One;

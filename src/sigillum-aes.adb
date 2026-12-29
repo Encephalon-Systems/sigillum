@@ -85,7 +85,8 @@ package body Sigillum.AES with SPARK_Mode is
             end loop;
          end loop;
          if Round < Schedule.Rounds then
-            --  MixColumns.
+            --  MixColumns, in every round but the last: each column, read as a
+            --  polynomial over GF(2**8), times a fixed one (FIPS 197, 5.1.3).
             for C in 0 .. 3 loop
                declare
                   A0 : constant Byte := T (4 * C);
