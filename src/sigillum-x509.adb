@@ -211,6 +211,158 @@ package body Sigillum.X509 with SPARK_Mode is
    procedure Read (Data : Byte_Array; First, Last : Natural; C : out Certificate; Ok : out Boolean) is
       Cert, TBS, Alg, Sig, Item, Inner_Alg, Validity, T1, T2, Info, Key_Alg, Key_Id, Key_Param, Key_Bits : Element;
       Pos : Natural;
+
+      --  The signature's algorithm, from its OID.
+      procedure Read_Algorithm is
+      begin
+         declare
+            Id : Element;
+         begin
+            Expect (Data, Alg.First, Alg.Last, OID_Tag, Id, Ok);
+            if not Ok then
+               return;
+            end if;
+            C.Algorithm :=
+              (if Holds (Data, Id, RSA_With_SHA256) then RSA_SHA256
+               elsif Holds (Data, Id, RSA_With_SHA384) then RSA_SHA384
+               elsif Holds (Data, Id, RSA_With_SHA512) then RSA_SHA512
+               elsif Holds (Data, Id, ECDSA_With_256) then ECDSA_SHA256
+               elsif Holds (Data, Id, ECDSA_With_384) then ECDSA_SHA384
+               elsif Holds (Data, Id, ECDSA_With_512) then ECDSA_SHA512
+               else Unsupported);
+         end;
+      end Read_Algorithm;
+
+      --  [0] version (v1 to v3, when given), then the serial number: at
+      --  most 20 octets by RFC 5280 (32 taken, for certificates in use).
+      procedure Read_Version_And_Serial is
+      begin
+         Pos := TBS.First;
+         Read (Data, Pos, TBS.Last, Item, Ok);
+         if not Ok then
+            return;
+         end if;
+         if Item.Tag = DER.Context (0) then
+            declare
+               V : Element;
+            begin
+               Expect (Data, Item.First, Item.Last, Integer_Tag, V, Ok);
+               Ok := Ok and then V.Next = Item.Last + 1 and then Length (V) = 1 and then Data (V.First) <= 2;
+               if not Ok then
+                  return;
+               end if;
+            end;
+            Pos := Item.Next;
+         end if;
+         Expect (Data, Pos, TBS.Last, Integer_Tag, Item, Ok);   --  the serial number
+         if not Ok or else Length (Item) = 0 or else Length (Item) > 32 then
+            Ok := False;
+            return;
+         end if;
+      end Read_Version_And_Serial;
+
+      --  notBefore and notAfter, the validity's only two times.
+      procedure Read_Validity is
+      begin
+         Read (Data, Validity.First, Validity.Last, T1, Ok);
+         if Ok then
+            Time_Of (Data, T1, C.Not_Before, Ok);
+         end if;
+         if Ok then
+            Read (Data, T1.Next, Validity.Last, T2, Ok);
+         end if;
+         if Ok then
+            Time_Of (Data, T2, C.Not_After, Ok);
+         end if;
+         if not Ok or else T2.Next /= Validity.Last + 1 then
+            Ok := False;
+            return;
+         end if;
+      end Read_Validity;
+
+      --  The public key, as an RSA modulus and exponent or a P-256/P-384
+      --  point. A key that cannot be read leaves the key unusable; it does
+      --  not make the certificate broken.
+      procedure Read_Key is
+      begin
+         Expect (Data, Info.First, Info.Last, Sequence_Tag, Key_Alg, Ok);
+         if Ok then
+            Expect (Data, Key_Alg.First, Key_Alg.Last, OID_Tag, Key_Id, Ok);
+         end if;
+         if Ok then
+            Expect (Data, Key_Alg.Next, Info.Last, Bit_String_Tag, Key_Bits, Ok);
+         end if;
+         if not Ok or else Key_Bits.Next /= Info.Last + 1 or else Length (Key_Bits) < 2
+           or else Data (Key_Bits.First) /= 0
+         then
+            Ok := False;
+            return;
+         end if;
+         if Holds (Data, Key_Id, RSA_Encryption) then
+            declare
+               Key_Seq, N, E : Element;
+            begin
+               Expect (Data, Key_Bits.First + 1, Key_Bits.Last, Sequence_Tag, Key_Seq, Ok);
+               if Ok then
+                  Expect (Data, Key_Seq.First, Key_Seq.Last, Integer_Tag, N, Ok);
+               end if;
+               if Ok then
+                  Expect (Data, N.Next, Key_Seq.Last, Integer_Tag, E, Ok);
+               end if;
+               if Ok and then E.Next = Key_Seq.Last + 1 and then Key_Seq.Next = Key_Bits.Last + 1 then
+                  C.Key := RSA_Key;
+                  C.Key_Main := Inside (N);
+                  C.Key_Exponent := Inside (E);
+               end if;
+               Ok := True;   --  a key we cannot read is unusable, not a broken certificate
+            end;
+         elsif Holds (Data, Key_Id, EC_Public_Key) then
+            Read (Data, Key_Id.Next, Key_Alg.Last, Key_Param, Ok);
+            if Ok and then Key_Param.Tag = OID_Tag and then Key_Param.Next = Key_Alg.Last + 1 then
+               C.Key := (if Holds (Data, Key_Param, Curve_P256) then EC_P256
+                         elsif Holds (Data, Key_Param, Curve_P384) then EC_P384
+                         else Unsupported_Key);
+               C.Key_Main := (Key_Bits.First + 1, Key_Bits.Last);
+            end if;
+            Ok := True;
+         end if;
+      end Read_Key;
+
+      --  After the key: [1] and [2] (unique identifiers, unused), and [3]
+      --  the extensions. Anything else is refused.
+      procedure Read_Optional_Fields is
+      begin
+         Pos := Info.Next;
+         while Pos <= TBS.Last loop
+            Read (Data, Pos, TBS.Last, Item, Ok);
+            if not Ok then
+               return;
+            end if;
+            if Item.Tag = DER.Context (3) then
+               declare
+                  List : Element;
+               begin
+                  Expect (Data, Item.First, Item.Last, Sequence_Tag, List, Ok);
+                  if not Ok or else List.Next /= Item.Last + 1 then
+                     Ok := False;
+                     return;
+                  end if;
+                  Read_Extensions (Data, List, C, Ok);
+                  if not Ok then
+                     return;
+                  end if;
+               end;
+            elsif Item.Tag not in DER.Context_Primitive (1) | DER.Context_Primitive (2)
+                                | DER.Context (1) | DER.Context (2)
+            then
+               Ok := False;
+               return;
+            end if;
+            Pos := Item.Next;
+         end loop;
+         Ok := True;
+      end Read_Optional_Fields;
+
    begin
       C := (others => <>);
       Expect (Data, First, Last, Sequence_Tag, Cert, Ok);
@@ -235,45 +387,14 @@ package body Sigillum.X509 with SPARK_Mode is
       end if;
       C.Signature := (Sig.First + 1, Sig.Last);
 
-      --  The signature's algorithm.
-      declare
-         Id : Element;
-      begin
-         Expect (Data, Alg.First, Alg.Last, OID_Tag, Id, Ok);
-         if not Ok then
-            return;
-         end if;
-         C.Algorithm :=
-           (if Holds (Data, Id, RSA_With_SHA256) then RSA_SHA256
-            elsif Holds (Data, Id, RSA_With_SHA384) then RSA_SHA384
-            elsif Holds (Data, Id, RSA_With_SHA512) then RSA_SHA512
-            elsif Holds (Data, Id, ECDSA_With_256) then ECDSA_SHA256
-            elsif Holds (Data, Id, ECDSA_With_384) then ECDSA_SHA384
-            elsif Holds (Data, Id, ECDSA_With_512) then ECDSA_SHA512
-            else Unsupported);
-      end;
-
-      --  tbsCertificate: [0] version, serial, signature, issuer, validity, subject, key, [1] [2] [3].
-      Pos := TBS.First;
-      Read (Data, Pos, TBS.Last, Item, Ok);
+      Read_Algorithm;
       if not Ok then
          return;
       end if;
-      if Item.Tag = DER.Context (0) then
-         declare
-            V : Element;
-         begin
-            Expect (Data, Item.First, Item.Last, Integer_Tag, V, Ok);
-            Ok := Ok and then V.Next = Item.Last + 1 and then Length (V) = 1 and then Data (V.First) <= 2;
-            if not Ok then
-               return;
-            end if;
-         end;
-         Pos := Item.Next;
-      end if;
-      Expect (Data, Pos, TBS.Last, Integer_Tag, Item, Ok);   --  the serial number
-      if not Ok or else Length (Item) = 0 or else Length (Item) > 32 then
-         Ok := False;
+
+      --  tbsCertificate: [0] version, serial, signature, issuer, validity, subject, key, [1] [2] [3].
+      Read_Version_And_Serial;
+      if not Ok then
          return;
       end if;
       Expect (Data, Item.Next, TBS.Last, Sequence_Tag, Inner_Alg, Ok);
@@ -291,18 +412,8 @@ package body Sigillum.X509 with SPARK_Mode is
       if not Ok then
          return;
       end if;
-      Read (Data, Validity.First, Validity.Last, T1, Ok);
-      if Ok then
-         Time_Of (Data, T1, C.Not_Before, Ok);
-      end if;
-      if Ok then
-         Read (Data, T1.Next, Validity.Last, T2, Ok);
-      end if;
-      if Ok then
-         Time_Of (Data, T2, C.Not_After, Ok);
-      end if;
-      if not Ok or else T2.Next /= Validity.Last + 1 then
-         Ok := False;
+      Read_Validity;
+      if not Ok then
          return;
       end if;
       Expect (Data, Validity.Next, TBS.Last, Sequence_Tag, Item, Ok);
@@ -317,78 +428,12 @@ package body Sigillum.X509 with SPARK_Mode is
          return;
       end if;
       C.Key_Info := Whole_Of (Info, Item.Next);
-      Expect (Data, Info.First, Info.Last, Sequence_Tag, Key_Alg, Ok);
-      if Ok then
-         Expect (Data, Key_Alg.First, Key_Alg.Last, OID_Tag, Key_Id, Ok);
-      end if;
-      if Ok then
-         Expect (Data, Key_Alg.Next, Info.Last, Bit_String_Tag, Key_Bits, Ok);
-      end if;
-      if not Ok or else Key_Bits.Next /= Info.Last + 1 or else Length (Key_Bits) < 2
-        or else Data (Key_Bits.First) /= 0
-      then
-         Ok := False;
+      Read_Key;
+      if not Ok then
          return;
       end if;
-      if Holds (Data, Key_Id, RSA_Encryption) then
-         declare
-            Key_Seq, N, E : Element;
-         begin
-            Expect (Data, Key_Bits.First + 1, Key_Bits.Last, Sequence_Tag, Key_Seq, Ok);
-            if Ok then
-               Expect (Data, Key_Seq.First, Key_Seq.Last, Integer_Tag, N, Ok);
-            end if;
-            if Ok then
-               Expect (Data, N.Next, Key_Seq.Last, Integer_Tag, E, Ok);
-            end if;
-            if Ok and then E.Next = Key_Seq.Last + 1 and then Key_Seq.Next = Key_Bits.Last + 1 then
-               C.Key := RSA_Key;
-               C.Key_Main := Inside (N);
-               C.Key_Exponent := Inside (E);
-            end if;
-            Ok := True;   --  a key we cannot read is unusable, not a broken certificate
-         end;
-      elsif Holds (Data, Key_Id, EC_Public_Key) then
-         Read (Data, Key_Id.Next, Key_Alg.Last, Key_Param, Ok);
-         if Ok and then Key_Param.Tag = OID_Tag and then Key_Param.Next = Key_Alg.Last + 1 then
-            C.Key := (if Holds (Data, Key_Param, Curve_P256) then EC_P256
-                      elsif Holds (Data, Key_Param, Curve_P384) then EC_P384
-                      else Unsupported_Key);
-            C.Key_Main := (Key_Bits.First + 1, Key_Bits.Last);
-         end if;
-         Ok := True;
-      end if;
 
-      --  [1], [2] (unique identifiers, unused) and [3] extensions.
-      Pos := Info.Next;
-      while Pos <= TBS.Last loop
-         Read (Data, Pos, TBS.Last, Item, Ok);
-         if not Ok then
-            return;
-         end if;
-         if Item.Tag = DER.Context (3) then
-            declare
-               List : Element;
-            begin
-               Expect (Data, Item.First, Item.Last, Sequence_Tag, List, Ok);
-               if not Ok or else List.Next /= Item.Last + 1 then
-                  Ok := False;
-                  return;
-               end if;
-               Read_Extensions (Data, List, C, Ok);
-               if not Ok then
-                  return;
-               end if;
-            end;
-         elsif Item.Tag not in DER.Context_Primitive (1) | DER.Context_Primitive (2)
-                             | DER.Context (1) | DER.Context (2)
-         then
-            Ok := False;
-            return;
-         end if;
-         Pos := Item.Next;
-      end loop;
-      Ok := True;
+      Read_Optional_Fields;
    end Read;
 
    function Lower (B : Byte) return Byte is
