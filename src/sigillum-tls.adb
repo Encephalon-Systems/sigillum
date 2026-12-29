@@ -239,13 +239,67 @@ package body Sigillum.TLS with SPARK_Mode is
       end;
    end Begin_Handshake;
 
+   --  The ServerHello's extensions, M (P .. Ext_End): whether it chose TLS
+   --  1.3 (supported_versions, 43) and its X25519 key (key_share, 51), into
+   --  Their. Ok is False when an extension runs past the end.
+   procedure Hello_Extensions
+     (M : Byte_Array; From, Ext_End : Natural; Their : in out Byte_Array; Version_Ok, Share_Ok, Ok : out Boolean)
+   is
+      P : Natural := From;
+   begin
+      Version_Ok := False;
+      Share_Ok := False;
+      Ok := True;
+      while P + 3 <= Ext_End loop
+         declare
+            Kind : constant Natural := Get_16 (M, P);
+            Size : constant Natural := Get_16 (M, P + 2);
+         begin
+            if P + 3 + Size > Ext_End then
+               Ok := False;
+               return;
+            end if;
+            if Kind = 43 then
+               Version_Ok := Size = 2 and then Get_16 (M, P + 4) = 16#0304#;
+            elsif Kind = 51 then
+               Share_Ok := Size = 36 and then Get_16 (M, P + 4) = 16#001D# and then Get_16 (M, P + 6) = 32;
+               if Share_Ok then
+                  Their := M (P + 8 .. P + 39);
+               end if;
+            end if;
+            P := P + 4 + Size;
+         end;
+      end loop;
+   end Hello_Extensions;
+
+   --  The handshake keys (7.1), from the shared X25519 secret: the
+   --  transcript begins with both hellos, and records are read under the
+   --  server's handshake key from here on.
+   procedure Start_Handshake_Keys (S : in out Session; Server_Hello : Byte_Array; Shared : Byte_Array) is
+      L       : constant Positive := Hash_Length (S);
+      Zeros   : constant Byte_Array (0 .. L - 1) := [others => 0];
+      Early   : constant Byte_Array := HKDF.Extract (S.Hash, [1 .. 0 => 0], Zeros);
+      Derived : Byte_Array (0 .. L - 1);
+      Empty   : constant Byte_Array := SHA2.Hash (S.Hash, [1 .. 0 => 0]);
+   begin
+      S.Transcript := Start (S.Hash);
+      Add (S.Transcript, S.Hello (0 .. S.Hello_Size - 1));
+      Add (S.Transcript, Server_Hello);
+      Expand_Label (S.Hash, Early, "derived", Empty, Derived);
+      S.Handshake_Secret (0 .. L - 1) := HKDF.Extract (S.Hash, Derived, Shared);
+      S.Client_HS (0 .. L - 1) := Derive (S, S.Handshake_Secret (0 .. L - 1), "c hs traffic");
+      S.Server_HS (0 .. L - 1) := Derive (S, S.Handshake_Secret (0 .. L - 1), "s hs traffic");
+      Set_Keys (S.Hash, S.Reading, Cipher_Of (S), S.Server_HS (0 .. L - 1));
+      Wipe (Derived);
+   end Start_Handshake_Keys;
+
    --  ServerHello (4.1.3): the suite, and the server's X25519 key.
    procedure Server_Hello (S : in out Session; Message : Byte_Array) is
       M        : Byte_Array renames Message;
       P        : Natural := M'First + 4;
       Shared   : Byte_Array (0 .. 31);
       Their    : Byte_Array (0 .. 31) := [others => 0];
-      Version_Ok, Share_Ok, Ok : Boolean := False;
+      Version_Ok, Share_Ok, Ok : Boolean;
    begin
       if M'Length < 4 + 38 or else M (P) /= 3 or else M (P + 1) /= 3 then
          Fail (S, Malformed);
@@ -268,36 +322,15 @@ package body Sigillum.TLS with SPARK_Mode is
          return;
       end if;
       P := P + 3;
-      declare
-         Ext_End : constant Natural := P + 2 + Get_16 (M, P) - 1;
-      begin
-         if Ext_End /= M'Last then
-            Fail (S, Malformed);
-            return;
-         end if;
-         P := P + 2;
-         while P + 3 <= Ext_End loop
-            declare
-               Kind : constant Natural := Get_16 (M, P);
-               Size : constant Natural := Get_16 (M, P + 2);
-            begin
-               if P + 3 + Size > Ext_End then
-                  Fail (S, Malformed);
-                  return;
-               end if;
-               if Kind = 43 then
-                  Version_Ok := Size = 2 and then Get_16 (M, P + 4) = 16#0304#;
-               elsif Kind = 51 then
-                  Share_Ok := Size = 36 and then Get_16 (M, P + 4) = 16#001D# and then Get_16 (M, P + 6) = 32;
-                  if Share_Ok then
-                     Their := M (P + 8 .. P + 39);
-                  end if;
-               end if;
-               P := P + 4 + Size;
-            end;
-         end loop;
-      end;
-      if not Version_Ok then
+      if P + 2 + Get_16 (M, P) - 1 /= M'Last then
+         Fail (S, Malformed);
+         return;
+      end if;
+      Hello_Extensions (M, P + 2, M'Last, Their, Version_Ok, Share_Ok, Ok);
+      if not Ok then
+         Fail (S, Malformed);
+         return;
+      elsif not Version_Ok then
          Fail (S, Unsupported);   --  not TLS 1.3
          return;
       elsif not Share_Ok then
@@ -310,28 +343,23 @@ package body Sigillum.TLS with SPARK_Mode is
          Fail (S, Malformed);
          return;
       end if;
-
-      --  The transcript begins, now that its hash is known.
-      S.Transcript := Start (S.Hash);
-      Add (S.Transcript, S.Hello (0 .. S.Hello_Size - 1));
-      Add (S.Transcript, M);
-      declare
-         L       : constant Positive := Hash_Length (S);
-         Zeros   : constant Byte_Array (0 .. L - 1) := [others => 0];
-         Early   : constant Byte_Array := HKDF.Extract (S.Hash, [1 .. 0 => 0], Zeros);
-         Derived : Byte_Array (0 .. L - 1);
-         Empty   : constant Byte_Array := SHA2.Hash (S.Hash, [1 .. 0 => 0]);
-      begin
-         Expand_Label (S.Hash, Early, "derived", Empty, Derived);
-         S.Handshake_Secret (0 .. L - 1) := HKDF.Extract (S.Hash, Derived, Shared);
-         S.Client_HS (0 .. L - 1) := Derive (S, S.Handshake_Secret (0 .. L - 1), "c hs traffic");
-         S.Server_HS (0 .. L - 1) := Derive (S, S.Handshake_Secret (0 .. L - 1), "s hs traffic");
-         Set_Keys (S.Hash, S.Reading, Cipher_Of (S), S.Server_HS (0 .. L - 1));
-         Wipe (Derived);
-      end;
+      --  The transcript's hash is known now, with the suite.
+      Start_Handshake_Keys (S, M, Shared);
       Wipe (Shared);
       S.Step := 1;
    end Server_Hello;
+
+   --  What X509.Check's verdict is called here: Ok when it is Trusted.
+   procedure Judge_Chain (S : in out Session; Verdict : X509.Verdict; Ok : out Boolean) is
+   begin
+      Ok := Verdict = X509.Trusted;
+      case Verdict is
+         when X509.Trusted => null;
+         when X509.Wrong_Host => Fail (S, Wrong_Host);
+         when X509.Expired | X509.Not_Yet_Valid => Fail (S, Expired);
+         when X509.Not_For_Servers | X509.No_Path => Fail (S, Untrusted);
+      end case;
+   end Judge_Chain;
 
    --  Certificate (4.4.2): the chain, checked against the roots and the host.
    procedure Server_Certificate (S : in out Session; Trust : Trust_Store; Message : Byte_Array) is
@@ -387,22 +415,12 @@ package body Sigillum.TLS with SPARK_Mode is
          Fail (S, Untrusted);
          return;
       end if;
-      declare
-         Verdict : constant X509.Verdict :=
-           X509.Check (S.Certificates (0 .. S.Cert_Size - 1), Spans (1 .. Count),
-                       Trust.Data (1 .. Trust.Used), Trust.Roots (1 .. Trust.Count),
-                       S.Host (1 .. S.Host_Length), S.Now);
-      begin
-         case Verdict is
-            when X509.Trusted => null;
-            when X509.Wrong_Host => Fail (S, Wrong_Host);
-            when X509.Expired | X509.Not_Yet_Valid => Fail (S, Expired);
-            when X509.Not_For_Servers | X509.No_Path => Fail (S, Untrusted);
-         end case;
-         if Verdict /= X509.Trusted then
-            return;
-         end if;
-      end;
+      Judge_Chain (S, X509.Check (S.Certificates (0 .. S.Cert_Size - 1), Spans (1 .. Count),
+                                  Trust.Data (1 .. Trust.Used), Trust.Roots (1 .. Trust.Count),
+                                  S.Host (1 .. S.Host_Length), S.Now), Ok);
+      if not Ok then
+         return;
+      end if;
       if P /= M'Last + 1 then
          Fail (S, Malformed);
          return;
@@ -619,7 +637,68 @@ package body Sigillum.TLS with SPARK_Mode is
       S.Msg_Size := S.Msg_Size - Start;
    end Handshake_Bytes;
 
-   --  One whole record at Incoming (0 ..).
+   --  A record before the server's keys are in use: handshake messages, or
+   --  an alert in the clear.
+   procedure Plain_Record (S : in out Session; Trust : Trust_Store; Kind : Byte; Fragment : Byte_Array) is
+   begin
+      if Kind = Handshake then
+         Handshake_Bytes (S, Trust, Fragment);
+      elsif Kind = Alert_Type and then Fragment'Length = 2 then
+         S.Alert_Got := Fragment (Fragment'First + 1);
+         Fail (S, Alert);
+      else
+         Fail (S, Malformed);
+      end if;
+   end Plain_Record;
+
+   --  An encrypted record (5.2) opened into Inner under the reading key;
+   --  the sequence number moves on only when it opens.
+   procedure Open_Record (S : in out Session; Size : Natural; Inner : out Byte_Array; Ok : out Boolean) is
+      Header   : constant Byte_Array := S.Incoming (0 .. 4);
+      Fragment : Byte_Array renames S.Incoming (5 .. 4 + Size);
+   begin
+      if S.Reading.Cipher = ChaCha then
+         ChaCha20_Poly1305.Open (Key_Of (S.Reading), Nonce (S.Reading), Header, Fragment (5 .. Size - 12),
+                                 Fragment (Size - 11 .. Size + 4), Inner, Ok);
+      else
+         AES_GCM.Open (Key_Of (S.Reading), Nonce (S.Reading), Header, Fragment (5 .. Size - 12),
+                       Fragment (Size - 11 .. Size + 4), Inner, Ok);
+      end if;
+      if Ok then
+         S.Reading.Sequence := S.Reading.Sequence + 1;
+      end if;
+   end Open_Record;
+
+   --  What an opened record holds, by its inner content type: handshake
+   --  messages, application data kept for Read, or an alert.
+   procedure Inner_Content (S : in out Session; Trust : Trust_Store; Kind : Byte; Content : Byte_Array) is
+   begin
+      case Kind is
+         when Handshake =>
+            Handshake_Bytes (S, Trust, Content);
+         when Application =>
+            if S.Phase_Now /= Open or else Content'Length > S.Plain'Length - S.Plain_Size then
+               Fail (S, Malformed);
+               return;
+            end if;
+            S.Plain (S.Plain_Size .. S.Plain_Size + Content'Length - 1) := Content;
+            S.Plain_Size := S.Plain_Size + Content'Length;
+         when Alert_Type =>
+            if Content'Length /= 2 then
+               Fail (S, Malformed);
+            elsif Content (Content'First + 1) = 0 then
+               S.Phase_Now := Closed;   --  close_notify
+            else
+               S.Alert_Got := Content (Content'First + 1);
+               Fail (S, Alert);
+            end if;
+         when others =>
+            Fail (S, Malformed);
+      end case;
+   end Inner_Content;
+
+   --  One whole record at Incoming (0 ..): a change_cipher_spec (ignored), a
+   --  record in the clear, or one encrypted.
    procedure Handle_Record (S : in out Session; Trust : Trust_Store; Kind : Byte; Size : Natural) is
       Fragment : Byte_Array renames S.Incoming (5 .. 4 + Size);
    begin
@@ -630,18 +709,11 @@ package body Sigillum.TLS with SPARK_Mode is
          return;   --  for middleboxes only, ignored (5)
       end if;
       if S.Reading.Cipher = None then
-         if Kind = Handshake then
-            declare
-               Copy : constant Byte_Array := Fragment;
-            begin
-               Handshake_Bytes (S, Trust, Copy);
-            end;
-         elsif Kind = Alert_Type and then Size = 2 then
-            S.Alert_Got := Fragment (6);
-            Fail (S, Alert);
-         else
-            Fail (S, Malformed);
-         end if;
+         declare
+            Copy : constant Byte_Array := Fragment;   --  S and a part of S cannot both be passed
+         begin
+            Plain_Record (S, Trust, Kind, Copy);
+         end;
          return;
       end if;
       if Kind /= Application or else Size < 17 then
@@ -649,23 +721,15 @@ package body Sigillum.TLS with SPARK_Mode is
          return;
       end if;
       declare
-         Header : constant Byte_Array := S.Incoming (0 .. 4);
-         Inner  : Byte_Array (0 .. Size - 17);
-         Ok     : Boolean;
-         Last   : Integer;
+         Inner : Byte_Array (0 .. Size - 17);
+         Ok    : Boolean;
+         Last  : Integer;
       begin
-         if S.Reading.Cipher = ChaCha then
-            ChaCha20_Poly1305.Open (Key_Of (S.Reading), Nonce (S.Reading), Header, Fragment (5 .. Size - 12),
-                                    Fragment (Size - 11 .. Size + 4), Inner, Ok);
-         else
-            AES_GCM.Open (Key_Of (S.Reading), Nonce (S.Reading), Header, Fragment (5 .. Size - 12),
-                          Fragment (Size - 11 .. Size + 4), Inner, Ok);
-         end if;
+         Open_Record (S, Size, Inner, Ok);
          if not Ok then
             Fail (S, Bad_Record);
             return;
          end if;
-         S.Reading.Sequence := S.Reading.Sequence + 1;
          --  The content type is the last byte that is not padding.
          Last := Inner'Last;
          while Last >= 0 and then Inner (Last) = 0 loop
@@ -673,31 +737,10 @@ package body Sigillum.TLS with SPARK_Mode is
          end loop;
          if Last < 0 then
             Fail (S, Malformed);
-            return;
+         else
+            Inner_Content (S, Trust, Inner (Last), Inner (0 .. Last - 1));
          end if;
-         case Inner (Last) is
-            when Handshake =>
-               Handshake_Bytes (S, Trust, Inner (0 .. Last - 1));
-            when Application =>
-               if S.Phase_Now /= Open or else Last > S.Plain'Length - S.Plain_Size then
-                  Fail (S, Malformed);
-                  return;
-               end if;
-               S.Plain (S.Plain_Size .. S.Plain_Size + Last - 1) := Inner (0 .. Last - 1);
-               S.Plain_Size := S.Plain_Size + Last;
-            when Alert_Type =>
-               if Last /= 2 then
-                  Fail (S, Malformed);
-               elsif Inner (1) = 0 then
-                  S.Phase_Now := Closed;   --  close_notify
-               else
-                  S.Alert_Got := Inner (1);
-                  Fail (S, Alert);
-               end if;
-            when others =>
-               Fail (S, Malformed);
-         end case;
-         Wipe (Inner);
+         Wipe (Inner);   --  on every path, refused or not
       end;
    end Handle_Record;
 
