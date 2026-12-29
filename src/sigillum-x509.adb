@@ -74,7 +74,9 @@ package body Sigillum.X509 with SPARK_Mode is
       T := Time (Value);
    end Time_Of;
 
-   --  The extensions in Data (E's contents): a SEQUENCE of Extension.
+   --  The extensions, List's contents: a SEQUENCE of Extension. Each kind used
+   --  here is read by its own step; an unknown critical one refuses the
+   --  certificate, and so does any kind given twice.
    procedure Read_Extensions (Data : Byte_Array; List : Element; C : in out Certificate; Ok : out Boolean) is
       Pos  : Natural := List.First;
       Ext  : Element;
@@ -86,107 +88,129 @@ package body Sigillum.X509 with SPARK_Mode is
             Id, Critical_E, Value : Element;
             Critical : Boolean := False;
             Known    : Natural := 0;
-         begin
-            Expect (Data, Pos, List.Last, Sequence_Tag, Ext, Ok);
-            if not Ok then
-               return;
-            end if;
-            Pos := Ext.Next;
-            Expect (Data, Ext.First, Ext.Last, OID_Tag, Id, Ok);
-            if not Ok then
-               return;
-            end if;
-            Read (Data, Id.Next, Ext.Last, Value, Ok);
-            if not Ok then
-               return;
-            end if;
-            if Value.Tag = Boolean_Tag then
-               Critical_E := Value;
-               --  DER writes no default: a critical flag is present only as TRUE.
-               if Length (Critical_E) /= 1 or else Data (Critical_E.First) /= 16#FF# then
-                  Ok := False;
-                  return;
-               end if;
-               Critical := True;
-               Read (Data, Critical_E.Next, Ext.Last, Value, Ok);
+
+            --  The extension's header: its OID, the critical flag (DER writes it
+            --  only as TRUE), and its value, an OCTET STRING ending the entry.
+            procedure Read_Header is
+            begin
+               Expect (Data, Pos, List.Last, Sequence_Tag, Ext, Ok);
                if not Ok then
                   return;
                end if;
-            end if;
-            if Value.Tag /= Octet_String_Tag or else Value.Next /= Ext.Last + 1 then
-               Ok := False;
+               Pos := Ext.Next;
+               Expect (Data, Ext.First, Ext.Last, OID_Tag, Id, Ok);
+               if not Ok then
+                  return;
+               end if;
+               Read (Data, Id.Next, Ext.Last, Value, Ok);
+               if not Ok then
+                  return;
+               end if;
+               if Value.Tag = Boolean_Tag then
+                  Critical_E := Value;
+                  --  DER writes no default: a critical flag is present only as TRUE.
+                  if Length (Critical_E) /= 1 or else Data (Critical_E.First) /= 16#FF# then
+                     Ok := False;
+                     return;
+                  end if;
+                  Critical := True;
+                  Read (Data, Critical_E.Next, Ext.Last, Value, Ok);
+                  if not Ok then
+                     return;
+                  end if;
+               end if;
+               if Value.Tag /= Octet_String_Tag or else Value.Next /= Ext.Last + 1 then
+                  Ok := False;
+                  return;
+               end if;
+            end Read_Header;
+
+            --  basicConstraints: cA (TRUE only, when given) and pathLenConstraint.
+            procedure Read_Basic_Constraints is
+               S, Item : Element;
+            begin
+               Expect (Data, Value.First, Value.Last, Sequence_Tag, S, Ok);
+               Ok := Ok and then S.Next = Value.Last + 1;
+               if Ok and then S.First <= S.Last then
+                  Read (Data, S.First, S.Last, Item, Ok);
+                  if Ok and then Item.Tag = Boolean_Tag then
+                     Ok := Length (Item) = 1 and then Data (Item.First) = 16#FF#;
+                     C.Is_CA := True;
+                     if Ok and then Item.Next <= S.Last then
+                        Read (Data, Item.Next, S.Last, Item, Ok);
+                     else
+                        Item.Tag := 0;
+                     end if;
+                  end if;
+                  if Ok and then Item.Tag = Integer_Tag then
+                     Ok := Length (Item) = 1 and then Data (Item.First) < 16#80# and then Item.Next = S.Last + 1;
+                     if Ok then
+                        C.Path_Limit := Integer (Data (Item.First));
+                     end if;
+                  elsif Ok and then Item.Tag /= 0 and then Item.Tag /= Boolean_Tag then
+                     Ok := False;
+                  end if;
+               end if;
+            end Read_Basic_Constraints;
+
+            --  keyUsage: digitalSignature and keyCertSign, the two bits used here.
+            procedure Read_Key_Usage is
+               Bits : Element;
+            begin
+               Expect (Data, Value.First, Value.Last, Bit_String_Tag, Bits, Ok);
+               Ok := Ok and then Bits.Next = Value.Last + 1 and then Length (Bits) >= 2;
+               if Ok then
+                  C.Has_Key_Usage := True;
+                  C.Signs_Data := (Data (Bits.First + 1) and 16#80#) /= 0;
+                  C.Signs_Certificates := (Data (Bits.First + 1) and 16#04#) /= 0;
+               end if;
+            end Read_Key_Usage;
+
+            --  subjectAltName: the names, kept as a span for Name_Fits.
+            procedure Read_Alt_Names is
+               S : Element;
+            begin
+               Expect (Data, Value.First, Value.Last, Sequence_Tag, S, Ok);
+               Ok := Ok and then S.Next = Value.Last + 1;
+               C.Names := Inside (S);
+            end Read_Alt_Names;
+
+            --  extKeyUsage: whether serverAuth (or anyExtendedKeyUsage) is among them.
+            procedure Read_Extended_Usage is
+               S, Usage : Element;
+               At_Usage : Natural;
+            begin
+               Expect (Data, Value.First, Value.Last, Sequence_Tag, S, Ok);
+               Ok := Ok and then S.Next = Value.Last + 1;
+               C.Has_Extended_Usage := True;
+               At_Usage := S.First;
+               while Ok and then At_Usage <= S.Last loop
+                  Expect (Data, At_Usage, S.Last, OID_Tag, Usage, Ok);
+                  if Ok then
+                     C.For_Servers := C.For_Servers or else Holds (Data, Usage, Server_Usage)
+                       or else Holds (Data, Usage, Any_Usage);
+                     At_Usage := Usage.Next;
+                  end if;
+               end loop;
+            end Read_Extended_Usage;
+
+         begin
+            Read_Header;
+            if not Ok then
                return;
             end if;
-
             if Holds (Data, Id, Basic_Limits) then
                Known := 1;
-               declare
-                  S, Item : Element;
-               begin
-                  Expect (Data, Value.First, Value.Last, Sequence_Tag, S, Ok);
-                  Ok := Ok and then S.Next = Value.Last + 1;
-                  if Ok and then S.First <= S.Last then
-                     Read (Data, S.First, S.Last, Item, Ok);
-                     if Ok and then Item.Tag = Boolean_Tag then
-                        Ok := Length (Item) = 1 and then Data (Item.First) = 16#FF#;
-                        C.Is_CA := True;
-                        if Ok and then Item.Next <= S.Last then
-                           Read (Data, Item.Next, S.Last, Item, Ok);
-                        else
-                           Item.Tag := 0;
-                        end if;
-                     end if;
-                     if Ok and then Item.Tag = Integer_Tag then
-                        Ok := Length (Item) = 1 and then Data (Item.First) < 16#80# and then Item.Next = S.Last + 1;
-                        if Ok then
-                           C.Path_Limit := Integer (Data (Item.First));
-                        end if;
-                     elsif Ok and then Item.Tag /= 0 and then Item.Tag /= Boolean_Tag then
-                        Ok := False;
-                     end if;
-                  end if;
-               end;
+               Read_Basic_Constraints;
             elsif Holds (Data, Id, Key_Usage_OID) then
                Known := 2;
-               declare
-                  Bits : Element;
-               begin
-                  Expect (Data, Value.First, Value.Last, Bit_String_Tag, Bits, Ok);
-                  Ok := Ok and then Bits.Next = Value.Last + 1 and then Length (Bits) >= 2;
-                  if Ok then
-                     C.Has_Key_Usage := True;
-                     C.Signs_Data := (Data (Bits.First + 1) and 16#80#) /= 0;
-                     C.Signs_Certificates := (Data (Bits.First + 1) and 16#04#) /= 0;
-                  end if;
-               end;
+               Read_Key_Usage;
             elsif Holds (Data, Id, Alt_Names) then
                Known := 3;
-               declare
-                  S : Element;
-               begin
-                  Expect (Data, Value.First, Value.Last, Sequence_Tag, S, Ok);
-                  Ok := Ok and then S.Next = Value.Last + 1;
-                  C.Names := Inside (S);
-               end;
+               Read_Alt_Names;
             elsif Holds (Data, Id, Extended_Usage) then
                Known := 4;
-               declare
-                  S, Usage : Element;
-                  At_Usage : Natural;
-               begin
-                  Expect (Data, Value.First, Value.Last, Sequence_Tag, S, Ok);
-                  Ok := Ok and then S.Next = Value.Last + 1;
-                  C.Has_Extended_Usage := True;
-                  At_Usage := S.First;
-                  while Ok and then At_Usage <= S.Last loop
-                     Expect (Data, At_Usage, S.Last, OID_Tag, Usage, Ok);
-                     if Ok then
-                        C.For_Servers := C.For_Servers or else Holds (Data, Usage, Server_Usage)
-                          or else Holds (Data, Usage, Any_Usage);
-                        At_Usage := Usage.Next;
-                     end if;
-                  end loop;
-               end;
+               Read_Extended_Usage;
             elsif Holds (Data, Id, Name_Limits) then
                Known := 5;
                C.Name_Constrained := True;
