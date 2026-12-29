@@ -361,12 +361,56 @@ package body Sigillum.TLS with SPARK_Mode is
       end case;
    end Judge_Chain;
 
+   --  The certificate list, M (P .. M'Last), copied into S.Certificates and
+   --  read into Spans (the first 16; the rest are skipped). P ends past the
+   --  list. Ok is False, with S failed, when an entry runs past the end or
+   --  the server's own certificate cannot be read.
+   procedure Read_Chain
+     (S : in out Session; M : Byte_Array; P : in out Natural; Spans : in out X509.Certificates; Count : out Natural;
+      Ok : out Boolean)
+   is
+      Read_Ok : Boolean;
+   begin
+      Count := 0;
+      Ok := False;
+      S.Cert_Size := 0;
+      while P <= M'Last loop
+         if P + 2 > M'Last then
+            Fail (S, Malformed);
+            return;
+         end if;
+         declare
+            Size  : constant Natural := Get_24 (M, P);
+            First : constant Natural := S.Cert_Size;
+         begin
+            if Size = 0 or else P + 3 + Size + 1 > M'Last then
+               Fail (S, Malformed);
+               return;
+            end if;
+            if Count < Spans'Last then
+               S.Certificates (First .. First + Size - 1) := M (P + 3 .. P + 2 + Size);
+               S.Cert_Size := S.Cert_Size + Size;
+               X509.Read (S.Certificates, First, First + Size - 1, Spans (Count + 1), Read_Ok);
+               if Read_Ok then
+                  Count := Count + 1;
+               elsif Count = 0 then
+                  Fail (S, Untrusted);   --  its own certificate cannot be read
+                  return;
+               end if;
+            end if;
+            P := P + 3 + Size;
+            P := P + 2 + Get_16 (M, P);   --  the entry's extensions, unused
+         end;
+      end loop;
+      Ok := True;
+   end Read_Chain;
+
    --  Certificate (4.4.2): the chain, checked against the roots and the host.
    procedure Server_Certificate (S : in out Session; Trust : Trust_Store; Message : Byte_Array) is
       M       : Byte_Array renames Message;
       P       : Natural := M'First + 4;
       Spans   : X509.Certificates (1 .. 16);
-      Count   : Natural := 0;
+      Count   : Natural;
       Ok      : Boolean;
    begin
       if M'Length < 4 + 4 or else M (P) /= 0 then
@@ -379,38 +423,10 @@ package body Sigillum.TLS with SPARK_Mode is
          return;
       end if;
       P := P + 3;
-      S.Cert_Size := 0;
-      while P <= M'Last loop
-         if P + 2 > M'Last then
-            Fail (S, Malformed);
-            return;
-         end if;
-         declare
-            Size : constant Natural := Get_24 (M, P);
-         begin
-            if Size = 0 or else P + 3 + Size + 1 > M'Last then
-               Fail (S, Malformed);
-               return;
-            end if;
-            if Count < Spans'Last then
-               declare
-                  First : constant Natural := S.Cert_Size;
-               begin
-                  S.Certificates (First .. First + Size - 1) := M (P + 3 .. P + 2 + Size);
-                  S.Cert_Size := S.Cert_Size + Size;
-                  X509.Read (S.Certificates, First, First + Size - 1, Spans (Count + 1), Ok);
-                  if Ok then
-                     Count := Count + 1;
-                  elsif Count = 0 then
-                     Fail (S, Untrusted);   --  its own certificate cannot be read
-                     return;
-                  end if;
-               end;
-            end if;
-            P := P + 3 + Size;
-            P := P + 2 + Get_16 (M, P);   --  the entry's extensions, unused
-         end;
-      end loop;
+      Read_Chain (S, M, P, Spans, Count, Ok);
+      if not Ok then
+         return;
+      end if;
       if Count = 0 then
          Fail (S, Untrusted);
          return;
